@@ -1,162 +1,67 @@
 # Real Estate Debt & Interest Rate Hedge Simulator
 
-A Monte Carlo simulation of a leveraged commercial real estate acquisition
-(£75m property, 60% LTV, 5-year hold) that compares **equity IRR distributions**
-and **DSCR covenant breach risk** under two financing structures:
+Would fixing 70% of a £45m loan reduce the risk of a covenant breach? This Monte Carlo model compares two ways to finance the same £75m property over five years. Both structures use the same 10,000 simulated paths for interest rates, operating income and exit values.
 
-- **Unhedged** – floating-rate loan (SONIA + 250 bps)
-- **Hedged** – same loan plus a 5-year interest-rate swap on 70% of the notional
-  (fixed 4.00% vs SONIA)
+> This is a research/educational project, not investment advice. All figures are model outputs based on simulated data and illustrative assumptions.
 
-The goal is to quantify the trade-off between **debt-service volatility reduction**
-and **expected return give-up** caused by locking in a fixed rate that is
-in-the-money at inception.
+[View the executed notebook](REDF%26HEDGE.ipynb) · [Inspect the model](simulator.py) · [Review the tests](test_simulator.py)
 
-## 1. Model overview
+## What the hedge changes
 
-The model is built as a single notebook (`REDF&HEDGE.ipynb`) and is organised in
-four blocks:
+The swap **cuts the standard deviation of total interest by 70%**. In this scenario it also increases the probability of at least one debt service coverage ratio (DSCR) breach by **3.39 percentage points**.
 
-| Block | Purpose |
-|-------|---------|
-| `DealParams` (dataclass) | All deal, debt, hedge, rate-model and simulation inputs in one place |
-| Core functions | Rate simulation, NOI simulation, exit cap-rate simulation, IRR |
-| `run_model()` | Runs all paths and produces summary table + headline dict |
-| `main()` | Prints results and draws diagnostics plots |
+| Five-year simulation, seed 42 | Floating | 70% swapped |
+| --- | ---: | ---: |
+| Initial annual borrowing rate | 5.50% | 6.20% |
+| Any monthly DSCR below 1.25× | 11.94% | 15.33% |
+| Annual equity IRR, 5th percentile | −11.87% | −13.33% |
+| Median annual equity IRR | 11.35% | 10.27% |
+| Annual equity IRR, 95th percentile | 28.72% | 27.77% |
+| Mean annual equity IRR | 10.22% | 9.12% |
+| Paths with a finite IRR | 9,932 | 9,928 |
 
-### 1.1 Interest rates – OU / Vasicek (exact discretisation)
+The swap pays 4% fixed and receives the simulated floating rate on £31.5m. At the initial 3% floating rate, that costs an extra £315,000 annualised. Higher payments leave less room for weak operating income, even though interest costs vary less. The notebook tests alternative fixed rates using the same random seed.
 
-Short-rate paths are simulated with a mean-reverting Ornstein–Uhlenbeck process:
+## Reproduce the results
 
-$$
-dr_t =\kappa \left(\theta − r_t\right)dt + \sigma dW_t
-$$
+Use Python 3.13 and run the commands from a terminal. The model needs no API keys or external data. The initial package installation requires internet access.
 
-Discretised exactly to avoid negative rates from naive Euler steps:
+```sh
+git clone https://github.com/SamLyu611/Real-Estate-Debt-Interest-Rate-Hedge-Simulator.git
+cd Real-Estate-Debt-Interest-Rate-Hedge-Simulator
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m unittest -v
+python simulator.py
+```
 
-$$
-r_{t+1} = \theta + (r_t - \theta)e^{-\kappa \Delta t} + \sigma \sqrt{\frac{1 - e^{-2\kappa \Delta t}}{2\kappa}}Z
-$$
+On Windows PowerShell, use `py -3.13 -m venv .venv` and `.venv\Scripts\Activate.ps1` for the environment steps.
 
-where $Z \sim \mathcal{N}(0, 1)$. Rates are floored at −0.5%.
+The command prints the table, writes decimal returns to `outputs/summary.csv` and saves the rate paths and IRR chart to `outputs/diagnostics.png`. For a quicker check, run `python simulator.py --paths 100 --output outputs/quick`. The smaller sample gives different estimates.
 
-### 1.2 Net Operating Income – log-normal with drift
+To explore the notebook in the same environment, install JupyterLab and run all cells in order.
 
-Monthly NOI is simulated as a log-normal process with a 2% annual growth
-drift and 10% annualised volatility. The output is an *annualised* NOI level
-each month; cash is obtained by multiplying by `dt = 1/12`.
+```sh
+python -m pip install jupyterlab
+jupyter lab "REDF&HEDGE.ipynb"
+```
 
-### 1.3 Debt service
+## Model mechanics
 
-- **Unhedged:** `interest = loan_amount × (SONIA + spread) × dt`
-- **Hedged:**
-  - The loan still pays floating.
-  - The swap pays `swap_notional × (fixed − SONIA) × dt` on 70% of the loan.
-  - Total hedged interest = `loan_interest + swap_cashflow`
+- **Capital structure** — £30m equity and £45m interest-only debt at SONIA plus 250 basis points. The principal is repaid at sale.
+- **Rates** — Monthly rates follow the exact Gaussian transition of an Ornstein–Uhlenbeck process. The starting rate and long-run mean are 3%, mean reversion is 1.2 per year and annual volatility is 1 percentage point. The model floors observed rates at −0.5%.
+- **Income** — Annualised net operating income starts at £4.5m. It follows an independent lognormal process with 2% expected annual growth and 10% volatility.
+- **Debt service** — The hedged annual rate equals the loan spread plus 30% of floating SONIA and 70% of the fixed swap rate. Only 30% of the original rate exposure remains. The model divides monthly operating income by interest including swap settlements to calculate DSCR.
+- **Sale** — Terminal annualised income divided by the exit capitalisation rate gives the sale value. The exit rate starts from 6%, with a 60 basis point shock and a 0.35 loading on standardised terminal SONIA. Bounds are 3% and 12%.
+- **Equity returns** — Cash flows include initial equity, monthly income less interest, and net sale proceeds. The model compounds the periodic IRR over the configured number of payments per year.
 
-With `hedge_ratio = h`, the effective all-in rate is:
+## Interpretation and limitations
 
-$$
-r_{\text{eff}} = (1 - h)\cdot\text{SONIA} + \text{spread} + h\cdot\text{fixed}
-$$
+Every path counts in the covenant test. The IRR statistics exclude paths for which the solver returns no finite IRR. Those exclusions can affect the downside estimates. Cash flows with several sign changes can also have multiple IRRs.
 
+A breach is a monitoring flag. The simulation does not trigger acceleration, refinancing or forced sale. Negative net sale proceeds remain an equity cash outflow. The model omits transaction costs, taxes and swap collateral. The fixed rate is an input, with no market calibration or upfront swap valuation.
 
-So the standard deviation of debt service drops by a factor `(1 − h)` = **70%**
-but the **mean** rate rises from `spread + E[SONIA]` to
-`spread + h·fixed + (1 − h)·E[SONIA]`, i.e. an extra `h·(fixed − E[SONIA])`.
+## Licence
 
-### 1.4 DSCR covenant test
-
-Monthly DSCR = `NOI × dt / interest`. A covenant breach is flagged in any
-month where `DSCR < 1.25`. The model reports the probability that **at least
-one** breach occurs over the 5-year hold.
-
-### 1.5 Exit value
-
-Exit cap rate is a base cap (NOI₁ / price) plus a shock that is partially
-correlated to the terminal SONIA path (ρ = 0.35):
-
-$$
-\text{exit}_{\text{cap}} = \text{base}_{\text{cap}} + 0.006\cdot\left(\rho\, z_{\text{terminal}} + \sqrt{1 - \rho^2}\, z_{\text{idio}}\right)
-$$
-
-The exit cap is clipped to `[3%, 12%]`, exit value = `NOI_terminal / exit_cap`,
-and the loan balance is repaid from proceeds before equity gets the residual.
-
-### 1.6 Returns
-
-Equity cash flows: `−equity_amount` at t₀, then `NOI·dt − interest` each month,
-plus `exit_value − loan` at the end. IRRs are computed on a **monthly** basis
-with `numpy_financial.irr` and annualised with `(1 + IRR_m)^12 − 1`.
-
----
-
-## 2. Key inputs (defaults in `DealParams`)
-
-| Parameter | Value |
-|---|---|
-| Property value | £75,000,000 |
-| Loan amount (60% LTV) | £45,000,000 |
-| Equity | £30,000,000 |
-| Year-1 NOI | £4,500,000 |
-| NOI growth / vol | 2% / 10% |
-| Loan spread | 250 bps |
-| DSCR covenant | 1.25× |
-| Swap fixed rate | 4.00% |
-| Hedge ratio | 70% |
-| Short rate `r₀` | 3% |
-| OU `κ` / `θ` / `σ` | 1.20 / 3.00% / 1.00% |
-| Exit cap vol (abs) | 0.60% |
-| Exit cap ρ to terminal SONIA | 0.35 |
-| Exit cap floor / cap | 3% / 12% |
-| Simulations / Years / Payments | 10,000 / 5 / 12 (monthly) |
-| RNG seed | 42 |
-
----
-
-
-Two diagnostics are plotted:
-
-1. The first 50 simulated all-in floating rates (SONIA + spread) over 60 months.
-2. Overlaid histograms of unhedged and hedged equity IRRs with P5 / P50 / P95 lines.
-
----
-
-## 4. What the results tell you
-
-This is the interesting – and slightly counter-intuitive – part of the model:
-
-- **The hedge does exactly what it is supposed to do on the risk side.**
-  Debt-service volatility falls by ~70% (matching `1 − hedge_ratio`), and the
-  IRR distribution is clearly tightened.
-
-- **But it costs money on the return side in this scenario.**
-  Because the swap is struck at 4.00% while the expected short rate is only
-  3.00%, the *average* effective all-in rate rises from ~5.50% to ~6.20%.
-  That extra ~70 bps of coupon compounds over 60 months and pushes the median
-  IRR down by ~1.1 pp, and the mean IRR down by ~1.1 pp.
-
-- **The covenant breach probability actually goes *up* for the hedge.**
-  Higher average coupon means lower monthly DSCR in the average path; and
-  because the hedge doesn't reduce NOI volatility, the "bad NOI" paths still
-  breach the covenant, now from a higher interest baseline.
-
-- **Both tails get worse for the hedge, not better.**
-  P5 IRR goes from −11.9% to −13.3%, P95 from 28.7% to 27.7%. The whole
-  distribution shifts down. The hedge reduces *variance* but the *mean shift*
-  dominates in this parameter set.
-
-**Bottom line:** this is not a "hedging is bad" result. It is a demonstration
-that a hedge struck **above** the expected floating rate is a *carry cost*, and
-that the carry cost can dominate the variance reduction if the hedge ratio is
-high and the fixed rate is rich. To make the hedge accretive, either (i) lower
-the strike, (ii) lower the hedge ratio, or (iii) raise `θ` (the long-run
-SONIA assumption) so the swap is closer to fair.
-
----
-
-## 5. How to run
-
-```bash
-pip install numpy pandas matplotlib numpy-financial
-jupyter notebook "REDF&HEDGE.ipynb"
+The project code is available under the [MIT licence](LICENSE). All input paths are simulated.
